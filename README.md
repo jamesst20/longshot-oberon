@@ -348,6 +348,13 @@ for the first time, and the title screen can finish loading before its backgroun
 menu should come up; if not, close the title and start it again (it can take two or three tries). Loading a save on
 these first starts can also be slower than usual. It's back to normal after that, and nothing needs to be deleted.
 
+**Shipping the shader cache (`cache-seed/`).** A package or folder can include a prepared shader cache in `cache-seed/`
+beside `eboot.bin`: `longshot_programs.bin`, `longshot_programs.idx` and `longshot_fallback_records.txt` from a
+console's `cache/` after a finished first start. It's read in place, never copied, and the hour-long shader translation
+is skipped; anything translated later goes to `/data/PPSA93339/cache/`. It's used only if this build made it (keep
+`RX_VK_MESH_NOCULL` in `longshot_env.txt` as shipped); otherwise the log says why and shaders are translated as usual.
+`RX_VK_PROGRAM_SEED=0` turns it off.
+
 Coming from an earlier build or the old `PPSA99024` Hookshot folder? Move its `cache/` into `/data/PPSA93339/` and you
 keep the prepared shaders.
 Then rename `hookshot_env.txt` to `longshot_env.txt`: this build reads only the new name.

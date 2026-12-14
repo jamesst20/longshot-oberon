@@ -2,5 +2,7 @@
 # emit_spirv.h's MESH_FALLBACK_RECORD_WORDS (64 -> 96 MB, the Lon Lon grass): only the mesh fallback's programs are
 # translated with it, and vk_progcache.cpp drops just those (longshot_fallback_records.txt). Any other change to the
 # stamped files makes the stamp Longshot's again (ps5/build.py).
-translator 163f4f784bb85433
+# (2026-12-13) and seed_compute's record read in vk_shader.cpp, now through cache_read_at so shipped-seed records come
+# from the seed's file. No program is translated differently: 163f4f784bb85433 before it.
+translator c25bb0a7a58b0006
 stamp 2ad58d0865030a27

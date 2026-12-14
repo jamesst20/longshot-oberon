@@ -17,6 +17,16 @@
 namespace mkwvk {
 
 struct DiskRecord { int64_t at; size_t size; uint32_t kind; };
+/// Set in the place (at) of a record of the shipped seed (cache-seed/longshot_programs.bin, read in place: seed_load).
+/// cache_read_at and seed_read_at read such records from the seed's file, whatever handle the caller holds. Offsets inside
+/// a record (code_at, record_at) keep the bit
+constexpr int64_t kSeedAt = int64_t(1) << 62;
+inline bool seed_record(int64_t at) { return (at & kSeedAt) != 0; }
+/// n bytes at a seed record's place (pread: no lock or handle needed). False for other places
+bool seed_read_at(int64_t at, void* dst, size_t n);
+/// n bytes at a program cache place: seed records from the seed's file, others from in (elsewhere than the console a seek and
+/// read on in, so hold the lock that guards it)
+bool cache_read_at(FILE* in, int64_t at, void* dst, size_t n);
 extern std::mutex disk_mu;
 extern FILE* disk_in;
 extern std::string disk_path;

@@ -2367,7 +2367,7 @@ SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program
         if (auto it = disk_records.find(cs->key); it != disk_records.end())
             for (const DiskRecord& d : it->second) {
                 std::vector<uint8_t> data(d.size), plain;
-                if (_fseeki64(disk_in, d.at, SEEK_SET) || fread(data.data(), 1, d.size, disk_in) != d.size) continue;
+                if (!cache_read_at(disk_in, d.at, data.data(), d.size)) continue;
                 const uint8_t* payload = nullptr;
                 size_t payload_size = 0;
                 if (!program_cache_payload(data.data(), data.size(), d.kind, plain, &payload, &payload_size)) continue;

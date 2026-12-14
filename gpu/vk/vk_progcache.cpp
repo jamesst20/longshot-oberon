@@ -13,6 +13,8 @@
 #ifndef _WIN32
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 #ifdef __PROSPERO__
 #include <cerrno>
@@ -212,6 +214,120 @@ void idx_write(const std::string& path, uint64_t stamp, const std::vector<std::p
     else remove(path.c_str());   // (a short one would only be read as far as it goes, but the next start makes it again anyway)
 }
 
+// ---- The seed: a program cache shipped in <game folder>/cache-seed/, read in place and never written ----
+// Copying its 8 GB to the data folder took about an hour (the console slows a game's writes from ~250 to ~2 MB/s past ~1.4 GB).
+// New translations go to the data folder's longshot_programs_local.bin instead (disk_init). Used only if its stamp is this
+// build's (translator, format, RX_VK_MESH_NOCULL/RX_VK_TASK_CAP) and its index covers exactly the whole file; otherwise the log
+// says why and the game translates as usual. Not with RX_VK_PROGRAM_CACHE_ZSTD or on Windows. RX_VK_PROGRAM_SEED=0 turns it off.
+int seed_fd = -1;
+bool seed_read_at(int64_t at, void* dst, size_t n) {
+#ifndef _WIN32
+    if (seed_fd < 0 || !seed_record(at)) return false;
+    const int64_t real = at & ~kSeedAt;
+    for (size_t got = 0; got < n;) {
+        const ssize_t r = ::pread(seed_fd, (uint8_t*)dst + got, n - got, (off_t)(real + (int64_t)got));
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return false;
+        got += (size_t)r;
+    }
+    return true;
+#else
+    (void)at, (void)dst, (void)n;
+    return false;
+#endif
+}
+/// Loads the seed's records (places tagged with kSeedAt) and keeps the file open in seed_fd. False when there is none or it
+/// fails a check. fb_dropped: mesh fallback records left out per its longshot_fallback_records.txt (LL1)
+bool seed_load(uint64_t stamp, std::vector<std::pair<uint64_t, DiskRecord>>& out, size_t* fb_dropped) {
+#ifndef _WIN32
+    const std::string dir = game_folder_path() + "cache-seed/";
+    const std::string bin = dir + "longshot_programs.bin", idx_name = dir + "longshot_programs.idx";
+    const int fd = open(bin.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;   // (no seed)
+    const auto refuse = [&](const char* why) {
+        logf("vk: program cache seed %s: not used (%s): programs are translated into the data folder's cache", bin.c_str(), why);
+        close(fd);
+        out.clear();
+        return false;
+    };
+    struct stat st{};
+    if (fstat(fd, &st) != 0 || st.st_size < 16) return refuse("cannot be read");
+    const int64_t whole = (int64_t)st.st_size;
+    uint32_t head[2]{};
+    uint64_t kept = 0;
+    if (::pread(fd, head, 8, 0) != 8 || ::pread(fd, &kept, 8, 8) != 8 || head[0] != kDiskMagic) return refuse("not a program cache");
+    if (kept != stamp) {
+        char why[160];
+        snprintf(why, sizeof why, "made for stamp %016llx, this build's is %016llx", (unsigned long long)kept, (unsigned long long)stamp);
+        return refuse(why);
+    }
+    std::vector<uint8_t> idx;
+    if (FILE* x = fopen(idx_name.c_str(), "rb")) {
+        _fseeki64(x, 0, SEEK_END);
+        const int64_t n = _ftelli64(x);
+        _fseeki64(x, 0, SEEK_SET);
+        if (n >= 16) {
+            idx.resize((size_t)n);
+            if (fread(idx.data(), 1, idx.size(), x) != idx.size()) idx.clear();
+        }
+        fclose(x);
+    }
+    uint32_t ih[2]{};
+    uint64_t is = 0;
+    if (idx.size() >= 16) std::memcpy(ih, idx.data(), 8), std::memcpy(&is, idx.data() + 8, 8);
+    if (ih[0] != kIdxMagic || ih[1] != kIdxVersion || is != stamp || (idx.size() - 16) % kIdxEntry)
+        return refuse("its longshot_programs.idx is missing or not this cache's");
+    const size_t entries = (idx.size() - 16) / kIdxEntry;
+    int64_t at = 16;
+    out.reserve(entries);
+    for (size_t i = 0; i < entries; i++) {
+        const uint8_t* e = idx.data() + 16 + i * kIdxEntry;
+        uint64_t key, size;
+        uint32_t kind;
+        std::memcpy(&key, e, 8), std::memcpy(&size, e + 8, 8), std::memcpy(&kind, e + 16, 4);
+        if (size > (uint64_t)whole || at + 16 + (int64_t)size > whole) return refuse("its index names records past the file's end");
+        out.push_back({key, {(at + 16) | kSeedAt, (size_t)size, kind}});
+        at += 16 + (int64_t)size;
+    }
+    if (out.empty() || at != whole) return refuse("its index does not name every record of the file");
+    {   // (the last record's head must match: rejects an index of another file)
+        const auto& [key, d] = out.back();
+        uint64_t rec[2]{};
+        uint32_t kind = 0;
+        const int64_t real = (d.at & ~kSeedAt) - 16;
+        if (::pread(fd, rec, 16, real) != 16 || ::pread(fd, &kind, 4, real + 16) != 4 || rec[0] != key || rec[1] != d.size ||
+            kind != d.kind)
+            return refuse("its index is of another file");
+    }
+    // (LL1: the seed's longshot_fallback_records.txt says which mesh fallback records are current. Without a valid one, none
+    // are used and they are translated again)
+    uint64_t fb_from = (uint64_t)whole;
+    if (FILE* m = fopen((dir + "longshot_fallback_records.txt").c_str(), "rb")) {
+        unsigned mv = 0;
+        unsigned long long ms = 0, mo = 0;
+        if (fscanf(m, "%u %llx %llu", &mv, &ms, &mo) == 3 && mv == 2 && ms == stamp) fb_from = mo;
+        fclose(m);
+    }
+    static const bool fb_old = env_on("RX_VK_FALLBACK_OLD");   // (as disk_init)
+    size_t dropped = 0;
+    out.erase(std::remove_if(out.begin(), out.end(), [&](const std::pair<uint64_t, DiskRecord>& r) {
+                  const uint64_t real = (uint64_t)(r.second.at & ~kSeedAt);
+                  const bool drop = (r.second.kind & 4) && (fb_old ? real >= fb_from : real < fb_from);
+                  dropped += drop;
+                  return drop;
+              }),
+              out.end());
+    *fb_dropped = dropped;
+    seed_fd = fd;
+    logf("vk: program cache seed %s: %zu records (%lld MB), read in place%s", bin.c_str(), out.size(), (long long)(whole >> 20),
+         dropped ? "; some mesh fallback records left out (LL1, its longshot_fallback_records.txt)" : "");
+    return true;
+#else
+    (void)stamp, (void)out, (void)fb_dropped;
+    return false;
+#endif
+}
+
 
 void disk_init() {
     static std::once_flag once;
@@ -220,7 +336,18 @@ void disk_init() {
         // (longshot) RX_VK_PROGRAM_CACHE_ZSTD=1: each record compressed with zstd, in a file of its own so that a build
         // without this switch never reads it. SPIR-V compresses about 7.7x at zstd's level 3.
         disk_zstd = env_on("RX_VK_PROGRAM_CACHE_ZSTD");
-        const std::string path = cache_path(disk_zstd ? "longshot_programs.zst.bin" : "longshot_programs.bin");   // (vk_paths.h)
+        // With a seed (seed_load), new translations go to longshot_programs_local.bin (own .idx and fallback mark)
+        std::vector<std::pair<uint64_t, DiskRecord>> seed;
+        size_t seed_fb_dropped = 0;
+        {
+            const char* e = getenv("RX_VK_PROGRAM_SEED");
+            const bool wanted = !(e && env_value_off(e));
+            if (wanted && !disk_zstd) seed_load(program_cache_stamp(), seed, &seed_fb_dropped);
+            else if (!wanted) logf("vk: program cache seed: not used (RX_VK_PROGRAM_SEED=0)");
+        }
+        const bool seeded = seed_fd >= 0;
+        const std::string path = cache_path(disk_zstd ? "longshot_programs.zst.bin" : seeded ? "longshot_programs_local.bin" : "longshot_programs.bin");   // (vk_paths.h)
+        const std::string fb_mark = cache_path(disk_zstd ? "longshot_fallback_records.zst.txt" : seeded ? "longshot_fallback_records_local.txt" : "longshot_fallback_records.txt");   // (one a cache file)
         // (one Longshot at a time on a cache: a second one, started while the first wrote, took the record being written for one
         // cut short and cut the file there, under the first, whose list of records then named bytes written over since. Held
         // until the process ends)
@@ -238,6 +365,9 @@ void disk_init() {
 #endif
             if (taken) {
                 logf("vk: program cache %s: another Longshot is using it: this one runs without it", path.c_str());
+#ifndef _WIN32
+                if (seed_fd >= 0) close(seed_fd), seed_fd = -1;   // (nor the seed)
+#endif
                 return;
             }
         }
@@ -333,7 +463,7 @@ void disk_init() {
                 constexpr unsigned kFallbackRecordsVersion = 2;   // (MESH_FALLBACK_RECORD_WORDS 24u << 20)
                 uint64_t fb_from = 0;
                 {
-                    const std::string mark = cache_path(disk_zstd ? "longshot_fallback_records.zst.txt" : "longshot_fallback_records.txt");   // (one a cache file)
+                    const std::string& mark = fb_mark;
                     unsigned mv = 0;
                     unsigned long long ms = 0, mo = 0;
                     bool have = false;
@@ -372,7 +502,7 @@ void disk_init() {
         } else {
             disk_out = fopen(path.c_str(), "wb");
             if (disk_out)   // (LL1: a new cache holds no fallback record from before the 96 MB records area)
-                if (FILE* m = fopen(cache_path(disk_zstd ? "longshot_fallback_records.zst.txt" : "longshot_fallback_records.txt").c_str(), "wb"))
+                if (FILE* m = fopen(fb_mark.c_str(), "wb"))
                     fprintf(m, "%u %llx %llu\n", 2u, (unsigned long long)stamp, 0ull), fclose(m);
             if (disk_out) {
                 const uint32_t h[2] = {magic, 0};
@@ -389,7 +519,21 @@ void disk_init() {
         disk_in = disk_out ? fopen(path.c_str(), "rb") : nullptr;
         disk_path = path;
         disk_on = disk_out != nullptr && disk_in != nullptr;
-        logf("vk: program cache %s: %zu program keys kept, %lld KB", path.c_str(), disk_records.size(), (long long)(good >> 10));
+        // The seed's records join the local ones; their kSeedAt places route reads to the seed's file. The seed needs the local
+        // cache: without it, it was closed above
+        size_t from_seed = 0;
+        if (seeded && disk_on) {
+            for (const auto& [key, d] : seed) disk_records[key].push_back(d);
+            from_seed = seed.size();
+        } else if (seeded) {
+#ifndef _WIN32
+            close(seed_fd), seed_fd = -1;
+#endif
+        }
+        std::vector<std::pair<uint64_t, DiskRecord>>().swap(seed);
+        (void)seed_fb_dropped;
+        logf("vk: program cache %s: %zu program keys kept, %lld KB%s", path.c_str(), disk_records.size(), (long long)(good >> 10),
+             from_seed ? (" (and " + std::to_string(from_seed) + " records of the seed, read in place)").c_str() : "");
     });
 }
 
@@ -639,6 +783,7 @@ std::atomic<int64_t> lazy_filed{0}, lazy_filed_bytes{0}, lazy_file_reads{0}, laz
 #ifdef __PROSPERO__
 /// (LAZYDISK1) n bytes of longshot_programs.bin at a place, through a handle of its own (pread: any number of threads at once)
 bool lazy_file_read(int64_t at, void* dst, size_t n) {
+    if (seed_record(at)) return seed_read_at(at, dst, n);   // (a program from cache-seed/: read from the shipped file)
     static const int fd = ::open(disk_path.c_str(), O_RDONLY);
     if (fd < 0) return false;
     for (size_t got = 0; got < n;) {
@@ -982,6 +1127,7 @@ void info_shrink(Shader::Info& i) {
 
 /// (longshot) n bytes at a place of the cache file. On the console with pread, past the C library's small buffer (PW1: 4 KB)
 bool cache_read_at(FILE* in, int64_t at, void* dst, size_t n) {
+    if (seed_record(at)) return seed_read_at(at, dst, n);   // (a seed record: from the seed's file)
 #ifdef __PROSPERO__
     const int fd = fileno(in);
     for (size_t got = 0; got < n;) {
@@ -1263,6 +1409,7 @@ void program_cache_load(uint64_t key, std::vector<std::unique_ptr<Program>>& var
 #ifndef __PROSPERO__   // (PS5: no posix_fadvise in the console's libc; the reads below go as they come)
     if (disk_in)
         for (const DiskRecord& d : recs) {
+            if (seed_record(d.at)) continue;   // (not in disk_in)
             posix_fadvise(fileno(disk_in), d.at - 16, 4096, POSIX_FADV_WILLNEED);
             if (d.size > 8192) posix_fadvise(fileno(disk_in), d.at + (int64_t)d.size - 8192, 8192, POSIX_FADV_WILLNEED);
         }
@@ -1299,7 +1446,9 @@ bool program_cache_variant(FILE* in, uint64_t key, const DiskRecord& d, uint64_t
     // (a record's head: its key and size, the kind word, then the answers, which are what its variant is the hash of)
     constexpr size_t kFront = 1024;
     std::vector<uint8_t> front(16 + std::min(d.size, kFront));
-    if (!in || _fseeki64(in, d.at - 16, SEEK_SET) || fread(front.data(), 1, front.size(), in) != front.size()) return false;
+    if (seed_record(d.at) ? !seed_read_at(d.at - 16, front.data(), front.size())   // (from the seed's file)
+                          : (!in || _fseeki64(in, d.at - 16, SEEK_SET) || fread(front.data(), 1, front.size(), in) != front.size()))
+        return false;
     uint64_t head[2];
     std::memcpy(head, front.data(), 16);
     if (head[0] != key || head[1] != d.size) return false;
@@ -1539,6 +1688,7 @@ bool program_cache_complete_graphics(const Program& prog) {
     // held across the disk reads or vkCreateShaderModule, so a dispatch or pick on the replay thread never waits behind them)
     FILE* own_in = !disk_path.empty() ? fopen(disk_path.c_str(), "rb") : nullptr;
     auto read_at = [&](int64_t pos, void* dst, size_t bytes) -> bool {
+        if (seed_record(pos)) return seed_read_at(pos, dst, bytes);   // (a seed record's stage)
         if (own_in) return _fseeki64(own_in, pos, SEEK_SET) == 0 && fread(dst, 1, bytes, own_in) == bytes;
         std::lock_guard dk(disk_mu);
         return disk_in && _fseeki64(disk_in, pos, SEEK_SET) == 0 && fread(dst, 1, bytes, disk_in) == bytes;
@@ -1781,7 +1931,9 @@ void program_cache_each(const std::function<void(const KeptProgram&)>& fn) {
             for (size_t i = first; i < std::min(first + kRun, all.size()); i++) {
                 const auto& [key, d] = all[i];
                 data.resize(d.size);
-                if (in) {
+                if (seed_record(d.at)) {   // (from the seed's file)
+                    if (!seed_read_at(d.at, data.data(), d.size)) continue;
+                } else if (in) {
                     if (_fseeki64(in, d.at, SEEK_SET) || fread(data.data(), 1, d.size, in) != d.size) continue;
                 } else {
                     std::lock_guard lk(disk_mu);
