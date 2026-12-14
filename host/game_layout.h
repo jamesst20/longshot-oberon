@@ -6,3 +6,6 @@
 void hos_game_layout(void);
 /* What hos_game_layout moved or left, into the log: once the log is open */
 void hos_game_layout_log(void);
+/* (console only) Copies cache-seed/'s small files into the data folder's cache/ once. After longshot_env.txt is read, before
+   the renderer starts */
+void hos_cache_seed_install(void);

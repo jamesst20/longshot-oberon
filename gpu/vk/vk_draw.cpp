@@ -8,6 +8,8 @@
 // Pipelines persist in a VkPipelineCache in the game folder's cache/ (longshot_vk_pipelines.bin).
 #ifdef __PROSPERO__
 #include <cerrno>
+#include <fcntl.h>      // (cache-seed/: the shipped notes and pack)
+#include <sys/stat.h>
 #include <unistd.h>   // (PW1: the pipeline cache written in one write() call)
 #endif
 #include <algorithm>
@@ -799,6 +801,76 @@ thread_local precompile_save::Outcome pcache_save_outcome;
 // not every pipeline. The compute pipelines, the stage libraries and the play files stay in the pipeline cache, as before.
 // RX_VK_PIPELINE_PACK=1: on (the preparation builds the pack, play uses it). A pack made for another translator or driver is not
 // read. A program the pack has no part for is asked of the pipeline cache, as before
+// ---- Shipped pipelines: the notes and the pipeline pack, read in place from <game folder>/cache-seed/ ----
+// Writing them at the first start (~1.8 GB) went past the ~1.4 GB after which the console slows a game's writes to a crawl.
+// The console's driver describes the same GPU on the base PS5 and the Pro, so one shipped set fits both.
+// - Notes: the shipped file's records, then the data folder's longshot_pipelines_local.bin (new ones). A note's place
+//   (NoteRef::at) spans both: below notes_end it is the shipped file's offset, past it the local file's (see local_at).
+// - Pack: the shipped index is asked after the local one.
+// Each is ignored when made by another build or driver. Console only; RX_VK_PROGRAM_SEED=0 turns it off.
+namespace cache_seed {
+#ifdef __PROSPERO__
+bool off() {
+    const char* e = getenv("RX_VK_PROGRAM_SEED");
+    return e && env_value_off(e);
+}
+std::string path(const char* name) { return game_folder_path() + "cache-seed/" + name; }
+bool pread_all(int fd, void* dst, size_t n, int64_t at) {
+    for (size_t got = 0; got < n;) {
+        const ssize_t r = ::pread(fd, (uint8_t*)dst + got, n - got, (off_t)(at + (int64_t)got));
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return false;
+        got += (size_t)r;
+    }
+    return true;
+}
+/// Whether shipped notes exist (file check only: preparation_ahead asks before the device, when the stamp is unknown)
+bool notes_shipped() {
+    static const bool v = [] {
+        struct stat st{};
+        return !off() && ::stat(path("longshot_pipelines.bin").c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 16;
+    }();
+    return v;
+}
+int notes_fd = -1;
+int64_t notes_end = 0;   // (end of the shipped file's whole records, where local places start)
+std::once_flag notes_once;
+/// Opens and checks the shipped notes (after the device: needs the stamp). False when missing or from another build
+bool notes() {
+    std::call_once(notes_once, [] {
+        if (!notes_shipped()) return;
+        const std::string p = path("longshot_pipelines.bin");
+        const int fd = ::open(p.c_str(), O_RDONLY);
+        if (fd < 0) return;
+        uint64_t head[2] = {0, 0};
+        struct stat st{};
+        if (!pread_all(fd, head, 16, 0) || head[0] != program_cache_stamp() || head[1] != sizeof(PipeNote) || ::fstat(fd, &st) ||
+            st.st_size < 16) {
+            logf("vk: pipeline notes seed %s: not used (another stamp or note size: %016llx, %llu)", p.c_str(),
+                 (unsigned long long)head[0], (unsigned long long)head[1]);
+            ::close(fd);
+            return;
+        }
+        notes_fd = fd;
+        notes_end = 16 + (int64_t)((st.st_size - 16) / (int64_t)sizeof(PipeNote)) * (int64_t)sizeof(PipeNote);
+        logf("vk: pipeline notes seed %s: %lld notes (%lld MB), read in place; new ones in the data folder's", p.c_str(),
+             (long long)((notes_end - 16) / (int64_t)sizeof(PipeNote)), (long long)(notes_end >> 20));
+    });
+    return notes_fd >= 0;
+}
+#else
+inline bool notes_shipped() { return false; }
+inline bool notes() { return false; }
+constexpr int notes_fd = -1;
+constexpr int64_t notes_end = 0;
+inline bool pread_all(int, void*, size_t, int64_t) { return false; }
+#endif
+/// Local file offset <-> note place (the same without shipped notes)
+inline int64_t local_at(int64_t file_off) { return notes() ? notes_end + file_off - 16 : file_off; }
+inline int64_t local_off(int64_t at) { return notes() ? at - notes_end + 16 : at; }
+inline bool in_seed(int64_t at) { return notes() && at < notes_end; }
+}  // namespace cache_seed
+
 namespace pack {
 constexpr char kMagic[8] = {'H', 'K', 'P', 'A', 'C', 'K', '0', '1'};
 struct Head {
@@ -817,6 +889,8 @@ struct Entry {
 };
 std::mutex mu;   // (the index, the held records and the files)
 std::unordered_map<uint64_t, Entry> index;
+std::unordered_map<uint64_t, Entry> seed_index;   // (the shipped pack's, asked after index)
+int seed_fd = -1;
 std::vector<uint8_t> held;   // (records not written yet: a preparation's, written 8 MB at a time with one write call)
 FILE* out = nullptr;
 FILE* in = nullptr;
@@ -914,7 +988,32 @@ bool open() {
         remove(idx_path().c_str());
     }
     in = out ? fopen(path().c_str(), "rb") : nullptr;
-    usable = in != nullptr && !index.empty();
+#ifdef __PROSPERO__
+    // The shipped pack, checked like the local one and kept open for pread
+    if (!cache_seed::off()) {
+        const std::string sp = cache_seed::path("longshot_vk_pipelines.pack");
+        const int fd = ::open(sp.c_str(), O_RDONLY);
+        FILE* f = fd >= 0 ? fopen((sp + ".idx").c_str(), "rb") : nullptr;
+        struct stat st{};
+        Head h{};
+        if (f && ::fstat(fd, &st) == 0 && fread(&h, sizeof h, 1, f) == 1 && !memcmp(&h, &now, sizeof h)) {
+            Rec r;
+            uint64_t at = 0;
+            while (fread(&r, sizeof r, 1, f) == 1 && fread(&at, 8, 1, f) == 1)
+                if (at + r.size <= (uint64_t)st.st_size) seed_index[r.key] = Entry{at, r.size, r.notes};
+        }
+        if (f) fclose(f);
+        if (!seed_index.empty()) {
+            seed_fd = fd;
+            logf("vk: pipeline pack seed %s: %zu programs' graphics pipelines (%lld MB), read in place", sp.c_str(), seed_index.size(),
+                 (long long)(st.st_size >> 20));
+        } else if (fd >= 0) {
+            ::close(fd);
+            logf("vk: pipeline pack seed %s: not used (no index, or another translator's or driver's)", sp.c_str());
+        }
+    }
+#endif
+    usable = in != nullptr && (!index.empty() || !seed_index.empty());
     logf("vk: pipeline pack (RX_VK_PIPELINE_PACK): %zu programs' graphics pipelines in %s (%lld MB)%s", index.size(),
          path().c_str(), (long long)(end >> 20), good ? "" : ", started over (none, or another translator's or driver's)");
     return usable;
@@ -922,20 +1021,29 @@ bool open() {
 bool has_any() {
     if (!open()) return false;
     std::lock_guard lk(mu);
-    return !index.empty();
+    return !index.empty() || !seed_index.empty();
 }
 /// The notes a program's part was built for (0: none in the pack)
 uint32_t notes_of(uint64_t key) {
     std::lock_guard lk(mu);
     const auto it = index.find(key);
-    return it == index.end() ? 0 : it->second.notes;
+    if (it != index.end()) return it->second.notes;
+    const auto s = seed_index.find(key);
+    return s == seed_index.end() ? 0 : s->second.notes;
 }
 bool read(uint64_t key, std::vector<uint8_t>& data) {
     Entry e;
     {
         std::lock_guard lk(mu);
         const auto it = index.find(key);
-        if (it == index.end() || !in) return false;
+        if (it == index.end()) {
+            const auto s = seed_index.find(key);   // (not in the local pack: the shipped one)
+            if (s == seed_index.end() || seed_fd < 0) return false;
+            e = s->second;
+            data.resize((size_t)e.size);
+            return cache_seed::pread_all(seed_fd, data.data(), data.size(), (int64_t)e.at);
+        }
+        if (!in) return false;
         e = it->second;
         if ((int64_t)(e.at + e.size) > written_end) flush_locked();   // (a part this run made, still held)
     }
@@ -1417,8 +1525,9 @@ void pcache_init() {
     if (pack::on() && !off) {
         pack::open();
         if (!pack::has_any()) {
-            if (FILE* f = fopen(pipe_notes_path().c_str(), "rb")) {
-                fclose(f);
+            FILE* f = fopen(pipe_notes_path().c_str(), "rb");
+            if (f || cache_seed::notes_shipped()) {   // (shipped notes but no usable pack: build it)
+                if (f) fclose(f);
                 pack_migrates = true;
                 remove(precompile_built_path().c_str());
                 logf("vk: pipeline pack: none yet beside the notes: the pipeline cache starts empty and this start builds the pack");
@@ -2054,11 +2163,15 @@ void notes_hold(bool on) {
     notes_holding = on && !stdio;
     if (!on) notes_flush_locked();
 }
-std::string pipe_notes_path() { return cache_path("longshot_pipelines.bin"); }
+// (with shipped notes, the local file holds only new ones, under another name so a full file from an earlier start isn't read
+// twice. The .built marker keeps its name so a shipped one is found)
+std::string pipe_notes_path() {
+    return cache_path(cache_seed::notes_shipped() ? "longshot_pipelines_local.bin" : "longshot_pipelines.bin");
+}
 /// (longshot) longshot_pipelines.bin.built: a precompile that got to its end built every note there was into the pipeline cache
 /// (its stamp, and how many). RX_VK_LOAD=create loads pipelines from the caches alone, and only once this says they are there.
 /// What adds notes without building them (state_list_prepare) removes it; a note play adds was built by play, into its cache
-std::string precompile_built_path() { return pipe_notes_path() + ".built"; }
+std::string precompile_built_path() { return cache_path("longshot_pipelines.bin.built"); }
 void precompile_built_write(size_t notes) {
     // (not by a --prepare-shaders run: on NVIDIA the pipeline cache that process writes does not answer the play process
     // ("kept 0 of 32"), so the first play after a preparation found none of the noted pipelines in a cache and compiled them
@@ -2109,10 +2222,23 @@ bool note_sane(PipeNote& n) {
 std::vector<std::unique_ptr<PipeNote>> pipe_notes_read() {
     std::vector<std::unique_ptr<PipeNote>> notes;
     notes_flush();   // (NB1: held notes into the file first)
+    std::unordered_set<uint64_t> seen;
+    if (cache_seed::notes()) {   // (shipped notes first, 8 MB per read)
+        std::vector<uint8_t> buf((8u << 20) / sizeof(PipeNote) * sizeof(PipeNote));
+        for (int64_t at = 16; at < cache_seed::notes_end;) {
+            const size_t n = (size_t)std::min<int64_t>((int64_t)buf.size(), cache_seed::notes_end - at);
+            if (!cache_seed::pread_all(cache_seed::notes_fd, buf.data(), n, at)) break;
+            for (size_t o = 0; o + sizeof(PipeNote) <= n; o += sizeof(PipeNote)) {
+                auto rec = std::make_unique<PipeNote>();
+                std::memcpy((void*)rec.get(), buf.data() + o, sizeof(PipeNote));
+                if (note_sane(*rec) && seen.insert(rec->key).second) notes.push_back(std::move(rec));
+            }
+            at += (int64_t)n;
+        }
+    }
     if (FILE* f = fopen(pipe_notes_path().c_str(), "rb")) {
         uint64_t head[2] = {0, 0};
         if (fread(head, 8, 2, f) == 2 && head[0] == program_cache_stamp() && head[1] == sizeof(PipeNote)) {
-            std::unordered_set<uint64_t> seen;
             for (;;) {
                 auto rec = std::make_unique<PipeNote>();
                 if (fread(rec.get(), sizeof(PipeNote), 1, f) != 1) break;
@@ -2136,6 +2262,25 @@ Targets note_targets(const PipeNote& n) {
 }
 void state_record(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, const uint8_t color_types[8]);
 uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo);
+/// The shipped notes' keys into out (8-byte preads on a few threads)
+template <class Set>
+void cache_seed_keys(Set& out) {
+    if (!cache_seed::notes()) return;
+    const size_t count = (size_t)((cache_seed::notes_end - 16) / (int64_t)sizeof(PipeNote));
+    std::vector<uint64_t> keys(count, 0);
+    std::atomic<size_t> next{0};
+    const auto reader = [&] {
+        for (size_t from; (from = next.fetch_add(256)) < count;)
+            for (size_t i = from; i < std::min(from + 256, count); i++)
+                cache_seed::pread_all(cache_seed::notes_fd, &keys[i], 8,
+                                      16 + (int64_t)i * (int64_t)sizeof(PipeNote) + (int64_t)offsetof(PipeNote, key));
+    };
+    std::vector<std::thread> threads;
+    for (unsigned i = 1; i < std::min(usable_cpus(), 8u); i++) threads.emplace_back(reader);
+    reader();
+    for (std::thread& t : threads) t.join();
+    for (const uint64_t k : keys) out.insert(k);
+}
 /// (note_mu held) the notes file opened for this run's new pipelines, the keys it holds noted. known: its notes as pipe_notes_read
 /// has just read them (precompile_run, before play; a note it left out as not sane is written again when its pipeline is met,
 /// and the next read takes that one). Without them the records are read here in order. The first new pipeline in play opened
@@ -2149,10 +2294,13 @@ void notes_open_locked(const std::vector<std::unique_ptr<PipeNote>>* known) {
         fclose(f);
     }
     const bool same = head[0] == stamp && head[1] == sizeof(PipeNote);
-    if (same && known) {
+    // (known already includes the shipped notes; without it they are read here)
+    if (known) {
         for (const auto& n : *known) noted.insert(n->key);
-    } else if (same) {
-        if (FILE* f = fopen(path.c_str(), "rb")) {
+    } else {
+        cache_seed_keys(noted);   // (none without shipped notes)
+        FILE* f = same ? fopen(path.c_str(), "rb") : nullptr;
+        if (f) {
             auto rec = std::make_unique<PipeNote>();
             if (_fseeki64(f, 16, SEEK_SET) == 0)
                 while (fread(rec.get(), sizeof(PipeNote), 1, f) == 1) noted.insert(rec->key);
@@ -14241,7 +14389,12 @@ void prepare_guess(size_t out[3]) {
         // at one the bar ran ahead through the programs and then slowed for minutes. The count replaces the guess once decided)
         out[0] = programs, out[1] = programs + programs / 2;
     }
-    const int64_t notes = size_of(pipe_notes_path()), computes = size_of(computes_path());
+    int64_t notes = size_of(pipe_notes_path());
+    const int64_t computes = size_of(computes_path());
+#ifdef __PROSPERO__
+    if (cache_seed::notes_shipped())   // (plus the shipped notes)
+        notes = std::max<int64_t>(0, notes) + std::max<int64_t>(0, size_of(cache_seed::path("longshot_pipelines.bin")) - 16);
+#endif
     const int64_t lists = std::max<int64_t>(0, size_of(state_list_path("longshot_pipeline_states_shipped.bin")) - 12) +
                           std::max<int64_t>(0, size_of(state_list_path("longshot_pipeline_states.bin")) - 12);
     out[2] = (size_t)(std::max<int64_t>(0, notes - 16) / (int64_t)sizeof(PipeNote) + lists / (int64_t)sizeof(StateRec) +
@@ -15816,13 +15969,18 @@ bool preparation_ahead() {
             if (!read || kept[1] != (uint64_t)list_size) return true;   // (the same size, another time: a build's copy, most likely)
         }
     }
-    if (FILE* f = fopen(pipe_notes_path().c_str(), "rb")) {
-        fclose(f);
+    FILE* notes_f = fopen(pipe_notes_path().c_str(), "rb");
+    if (notes_f || cache_seed::notes_shipped()) {   // (shipped notes and pack count too)
+        if (notes_f) fclose(notes_f);
         if (FILE* b = fopen(precompile_built_path().c_str(), "rb")) fclose(b);
         else return true;
         // (PK1: the pack asked for and not there yet: this start builds it, see pcache_init)
         if (pack::on()) {
-            if (FILE* x = fopen(cache_path("longshot_vk_pipelines.pack.idx").c_str(), "rb")) fclose(x);
+            FILE* x = fopen(cache_path("longshot_vk_pipelines.pack.idx").c_str(), "rb");
+#ifdef __PROSPERO__
+            if (!x && !cache_seed::off()) x = fopen(cache_seed::path("longshot_vk_pipelines.pack.idx").c_str(), "rb");
+#endif
+            if (x) fclose(x);
             else return true;
         }
     }
@@ -15833,9 +15991,10 @@ std::vector<NoteRef> pipe_notes_refs() {
     std::vector<NoteRef> refs;
     notes_flush();   // (NB1)
     FILE* f = fopen(pipe_notes_path().c_str(), "rb");
-    if (!f) return refs;
     uint64_t head[2] = {0, 0};
-    if (fread(head, 8, 2, f) == 2 && head[0] == program_cache_stamp() && head[1] == sizeof(PipeNote)) {
+    // (shipped notes first, then local ones; either may be missing)
+    const bool local_ok = f && fread(head, 8, 2, f) == 2 && head[0] == program_cache_stamp() && head[1] == sizeof(PipeNote);
+    if (local_ok || cache_seed::notes()) {
         // (what a reference needs lies in two places of a note: its first words, and the vertex formats inside its state)
         constexpr size_t kFront = offsetof(PipeNote, s);
         constexpr size_t kVattr = offsetof(PipeNote, s) + offsetof(NvnState, vattr);
@@ -15844,15 +16003,21 @@ std::vector<NoteRef> pipe_notes_refs() {
 #ifdef __PROSPERO__
         // (longshot) The same two places of each note, with pread on a few threads: three seeks and reads a note through the C
         // library, one after the other, were 12 s of every start for 38,942 notes, the CPU idle. The notes' order is kept
-        _fseeki64(f, 0, SEEK_END);
-        const int64_t whole = _ftelli64(f);
-        const size_t count = whole > 16 ? (size_t)((whole - 16) / (int64_t)sizeof(PipeNote)) : 0;   // (whole records alone)
+        int64_t whole = 0;
+        if (local_ok) _fseeki64(f, 0, SEEK_END), whole = _ftelli64(f);
+        const size_t seed_count = cache_seed::notes() ? (size_t)((cache_seed::notes_end - 16) / (int64_t)sizeof(PipeNote)) : 0;
+        const size_t local_count = whole > 16 ? (size_t)((whole - 16) / (int64_t)sizeof(PipeNote)) : 0;   // (whole records alone)
+        const size_t count = seed_count + local_count;
         std::vector<NoteRef> found(count);
         std::vector<uint8_t> good(count, 0);
         std::atomic<size_t> next{0};
         std::atomic<bool> read_failed{false};
-        const int fd = fileno(f);
-        const auto read_at = [fd](void* dst, size_t n, int64_t at) {
+        const int local_fd = local_ok ? fileno(f) : -1;
+        // (places below notes_end are in the shipped file: cache_seed::local_at)
+        const auto read_at = [local_fd](void* dst, size_t n, int64_t at) {
+            if (cache_seed::in_seed(at)) return cache_seed::pread_all(cache_seed::notes_fd, dst, n, at);
+            const int fd = local_fd;
+            at = cache_seed::local_off(at);
             for (size_t got = 0; got < n;) {
                 const ssize_t r = ::pread(fd, (uint8_t*)dst + got, n - got, (off_t)(at + (int64_t)got));
                 if (r < 0 && errno == EINTR) continue;
@@ -15865,7 +16030,8 @@ std::vector<NoteRef> pipe_notes_refs() {
             const std::unique_ptr<PipeNote> probe = std::make_unique<PipeNote>();   // (its first words alone are filled in)
             for (size_t from; (from = next.fetch_add(128)) < count;) {
                 for (size_t i = from; i < std::min(from + 128, count); i++) {
-                    const int64_t at = 16 + (int64_t)i * (int64_t)sizeof(PipeNote);
+                    const int64_t at = i < seed_count ? 16 + (int64_t)i * (int64_t)sizeof(PipeNote)
+                                                      : cache_seed::local_at(16 + (int64_t)(i - seed_count) * (int64_t)sizeof(PipeNote));
                     NoteRef& r = found[i];
                     if (!read_at((void*)probe.get(), kFront, at) || !read_at(r.vattr, sizeof r.vattr, at + (int64_t)kVattr)) {
                         read_failed = true;
@@ -15891,11 +16057,16 @@ std::vector<NoteRef> pipe_notes_refs() {
             refs.reserve(count);
             for (size_t i = 0; i < count; i++)
                 if (good[i] && seen.insert(found[i].key).second) refs.push_back(found[i]);
-            fclose(f);
+            if (f) fclose(f);
             return refs;
         }
-        logf("vk: the notes did not read on several threads: one after the other, as before");
+        logf("vk: the notes did not read on several threads: one after the other, as before%s",
+             seed_count ? " (this folder's alone: the shipped ones are left out)" : "");
         seen.clear();
+        if (!local_ok) {
+            if (f) fclose(f);
+            return refs;
+        }
 #endif
         uint8_t front[kFront];
         PipeNote probe{};   // (only its targets are filled in, for note_color_types)
@@ -15908,16 +16079,19 @@ std::vector<NoteRef> pipe_notes_refs() {
             if (!targets_ok(probe.n, probe.samples, probe.topo) ||
                 !formats_ok(probe.n, probe.color_format, probe.has_depth, probe.depth_format))
                 continue;
-            r.key = probe.key, r.prog = probe.prog, r.variant = probe.variant, r.at = at;
+            r.key = probe.key, r.prog = probe.prog, r.variant = probe.variant, r.at = cache_seed::local_at(at);
             note_color_types(probe, r.color_types);
             if (seen.insert(r.key).second) refs.push_back(r);
         }
     }
-    fclose(f);
+    if (f) fclose(f);
     return refs;
 }
+/// A note by its place (NoteRef::at). f is the local notes file; shipped places are read from the shipped file
 bool pipe_note_at(FILE* f, int64_t at, PipeNote* out) {
-    return f && _fseeki64(f, at, SEEK_SET) == 0 && fread((void*)out, sizeof(PipeNote), 1, f) == 1 && note_sane(*out);
+    if (cache_seed::in_seed(at)) return cache_seed::pread_all(cache_seed::notes_fd, (void*)out, sizeof(PipeNote), at) && note_sane(*out);
+    return f && _fseeki64(f, cache_seed::local_off(at), SEEK_SET) == 0 && fread((void*)out, sizeof(PipeNote), 1, f) == 1 &&
+           note_sane(*out);
 }
 VkPipeline pipeline_from_caches(const Program& p, const PipeNote& n, bool* cold) {
     ask_start_first = true;

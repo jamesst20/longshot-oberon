@@ -2427,6 +2427,7 @@ int main(int argc, char **argv) {
 #endif
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there, --prepare-shaders too: host/game_layout.c) */
     load_longshot_env();
+    hos_cache_seed_install();   /* (cache-seed/'s small files into the data folder, once: host/game_layout.c) */
     { void hos_klog_apply(void); hos_klog_apply(); }   /* (2026-11-23, HOS_KLOG=0: the log quiet: host/hos_thread.c) */
     {   /* (2026-11-23, HOS_PERF_30=1) A console's 30: the game held to 30 fps (HOS_FPS_MAX=30: its own limiter, the display pacing and
            its time step, so each frame moves the game by exactly 1/30 s), and each frame shown for exactly two vblanks by the

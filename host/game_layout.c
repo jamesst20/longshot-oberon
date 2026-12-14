@@ -53,6 +53,107 @@ static const char *const made_again[] = {
 static int done, moved, kept;
 static char kept_first[MAX_PATH];
 
+#ifdef __PROSPERO__
+/* The small files of <game folder>/cache-seed/ are copied once into the data folder's cache/ (~190 MB): the Vulkan pipeline
+   cache, programs translated after the seed was made, and the prepared/built markers. The large ones (program cache, pipeline
+   notes, pipeline pack) are read in place by the renderer. The renderer checks every file as usual and rebuilds what doesn't
+   match. Files are written as <name>.part and renamed when complete; longshot_seed_installed.bin, written last, holds the seed's
+   longshot_prepared.bin, so an interrupted copy or a different seed is copied again. */
+#include <dirent.h>
+#include <fcntl.h>
+#include <strings.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static int seed_copied;
+static long long seed_bytes;
+static char seed_result[160];
+static int read_small(const char *path, unsigned char *buf, int cap) {
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    const ssize_t n = read(fd, buf, (size_t)cap);
+    close(fd);
+    return (int)n;
+}
+static int copy_file(const char *from, const char *to, unsigned char *buf, size_t cap, long long *bytes) {
+    char part[MAX_PATH + 8];
+    snprintf(part, sizeof part, "%s.part", to);
+    const int in = open(from, O_RDONLY);
+    if (in < 0) return 0;
+    const int out = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (out < 0) return close(in), 0;
+    int ok = 1;
+    for (;;) {
+        const ssize_t n = read(in, buf, cap);
+        if (n < 0) { ok = 0; break; }
+        if (n == 0) break;
+        for (ssize_t put = 0; put < n;) {
+            const ssize_t w = write(out, buf + put, (size_t)(n - put));
+            if (w <= 0) { ok = 0; break; }
+            put += w;
+        }
+        if (!ok) break;
+        *bytes += n;
+    }
+    close(in);
+    ok = close(out) == 0 && ok;
+    if (ok) chmod(part, 0666), ok = rename(part, to) == 0;
+    if (!ok) unlink(part);
+    return ok;
+}
+static void seed_install(const char *cache) {
+    char game[MAX_PATH], dir[MAX_PATH], from[MAX_PATH], to[MAX_PATH], mark[MAX_PATH];
+    DWORD n = hos_game_path_a(game, MAX_PATH);
+    while (n && game[n - 1] != '/') n--;
+    if (!n) return;
+    game[n] = 0;
+    const char *e = getenv("RX_VK_PROGRAM_SEED");   /* (=0: no seed, so nothing copied) */
+    if (e && (!strcmp(e, "0") || !strcasecmp(e, "off") || !strcasecmp(e, "false"))) return;
+    snprintf(dir, sizeof dir, "%scache-seed/", game);
+    unsigned char want[64], have[64];
+    snprintf(from, sizeof from, "%slongshot_prepared.bin", dir);
+    const int wn = read_small(from, want, sizeof want);
+    if (wn <= 0) return;   /* (no seed, or no pipeline files in it) */
+    snprintf(mark, sizeof mark, "%slongshot_seed_installed.bin", cache);
+    const int hn = read_small(mark, have, sizeof have);
+    if (hn == wn && !memcmp(have, want, (size_t)wn)) return;   /* (already copied) */
+    DIR *d = opendir(dir);
+    if (!d) return;
+    const size_t cap = 8u << 20;
+    unsigned char *buf = (unsigned char *)malloc(cap);   /* (heap, not .bss: !READFIRST_LIMITS_REACHED.md) */
+    int failed = 0;
+    for (struct dirent *f; buf && (f = readdir(d)) != NULL;) {
+        const char *name = f->d_name;
+        if (name[0] == '.') continue;   /* (., .., and a Mac's ._ files) */
+        if (!strcmp(name, "longshot_programs.bin") || !strcmp(name, "longshot_programs.idx") ||
+            !strcmp(name, "longshot_fallback_records.txt") || !strcmp(name, "longshot_pipelines.bin") ||
+            !strcmp(name, "longshot_vk_pipelines.pack") || !strcmp(name, "longshot_vk_pipelines.pack.idx"))
+            continue;   /* (read in place) */
+        const size_t len = strlen(name);
+        if ((len > 5 && !strcmp(name + len - 5, ".lock")) || !strcmp(name, "longshot_swap.bin"))
+            continue;   /* (made by each run) */
+        snprintf(from, sizeof from, "%s%s", dir, name);
+        struct stat st;
+        if (stat(from, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        snprintf(to, sizeof to, "%s%s", cache, name);
+        if (copy_file(from, to, buf, cap, &seed_bytes)) seed_copied++;
+        else failed++;
+    }
+    closedir(d);
+    free(buf);
+    if (!buf || failed) {
+        snprintf(seed_result, sizeof seed_result, "%d files could not be copied: the next start tries again", buf ? failed : -1);
+        return;
+    }
+    const int fd = open(mark, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        if (write(fd, want, (size_t)wn) != wn) failed = 1;
+        close(fd);
+    }
+    snprintf(seed_result, sizeof seed_result, "%s", failed ? "its record could not be written: the next start copies again" : "done");
+}
+#endif
+
 static int exists(const char *p) { return GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES; }
 static int is_dir(const char *p) {
     const DWORD a = GetFileAttributesA(p);
@@ -129,7 +230,25 @@ void hos_game_layout(void) {
     }
 }
 
+/* Copies the seed's small files (seed_install). Call after longshot_env.txt is read, before the renderer starts. Console only */
+void hos_cache_seed_install(void) {
+#ifdef __PROSPERO__
+    char cache[MAX_PATH];
+    DWORD n = hos_data_path_a(cache, MAX_PATH);
+    while (n && cache[n - 1] != '/') n--;
+    if (!n || n + 7 >= MAX_PATH) return;
+    memcpy(cache + n, "cache/", 7);
+    CreateDirectoryA(cache, NULL);
+    seed_install(cache);
+#endif
+}
+
 void hos_game_layout_log(void) {
+#ifdef __PROSPERO__
+    if (seed_result[0])
+        hos_log("cache seed: the pipeline part of cache-seed/ copied into the data folder's cache: %d files, %lld MB, %s", seed_copied,
+                seed_bytes >> 20, seed_result);
+#endif
     if (moved) hos_log("game folder: %d logs and shader caches moved into its logs and cache folders", moved);
     if (kept) hos_log("game folder: %d files stayed where they were (one of that name was there already): %s, ...", kept, kept_first);
 }
