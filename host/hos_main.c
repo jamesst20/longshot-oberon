@@ -2424,6 +2424,8 @@ int main(int argc, char **argv) {
     platform_init(HOS_GAME_TITLE);
     void hos_ps5_quit_watch(void);
     hos_ps5_quit_watch();   /* (a test run's clean stop: host/ps5/win32_ps5.c) */
+    void hos_ps5_require_data(void);
+    hos_ps5_require_data();   /* (/data/PPSA93339 must be writable, or the title closes: host/ps5/win32_ps5.c) */
 #endif
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there, --prepare-shaders too: host/game_layout.c) */
     load_longshot_env();

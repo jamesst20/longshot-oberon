@@ -387,6 +387,7 @@ On the console, with its homebrew environment running and an FTP server on:
 The first start translates every shader into /data/PPSA93339/cache/ (several hours, once); the title closes when
 that is done: start it again to play. The title writes everything (saves, settings, caches) to /data/PPSA93339;
 a longshot_env.txt put there overrides the shipped one.
+ShadowMountPlus must be running, or the title can't reach /data: it says so and closes.
 eboot.bin, image.bin, longshot_shaders.bin and prompts/ are made from your game: keep them to yourself.
 EOF
 # (3.0.0) the first starts after shader preparation, set apart so it is seen

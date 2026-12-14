@@ -826,6 +826,44 @@ void hos_ps5_exit(int code) {
     for (;;) sceKernelUsleep(100000);
 }
 
+/* ---- The data folder must be writable, or the title closes with a notification ----
+   Saves, settings and caches live in /data/PPSA93339, so uninstalling the game keeps the saves. A title's sandbox has no /data
+   unless ShadowMountPlus is running; without it every write failed silently (no saves, the shipped cache unusable, a full shader
+   build kept nowhere). Checked first: make the folder, write and remove a probe file */
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+typedef struct {   /* (notification request as PS5 homebrew sends it: text at byte 45) */
+    char head[45];
+    char message[3075];
+} ps5_notify_request;
+int sceKernelSendNotificationRequest(int device, ps5_notify_request *req, size_t size, int blocking);
+void hos_ps5_require_data(void) {
+    mkdir(HOS_DATA_DIR, 0777);
+    const int e_mkdir = errno;
+    chmod(HOS_DATA_DIR, 0777);
+    const char probe[] = HOS_DATA_DIR "/.longshot_write_probe";
+    const int fd = open(probe, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        const int ok = write(fd, "1", 1) == 1;
+        close(fd);
+        unlink(probe);
+        if (ok) return;
+    }
+    const int e = errno;
+    fprintf(stderr, "[ps5] the data folder %s cannot be written (mkdir: %s; write: %s): start ShadowMountPlus, which gives "
+                    "the game /data, then start the game again. Closing\n",
+            HOS_DATA_DIR, strerror(e_mkdir), strerror(e));
+    static ps5_notify_request req;
+    memset(&req, 0, sizeof req);
+    snprintf(req.message, sizeof req.message,
+             "%s can't reach " HOS_DATA_DIR " (its saves, settings and shader cache).\n"
+             "Start ShadowMountPlus, then start the game again.", "Longshot Oberon");
+    sceKernelSendNotificationRequest(0, &req, sizeof req, 0);
+    sceKernelUsleep(1000000);   /* (let the notification go out before closing) */
+    hos_ps5_exit(4);
+}
+
 /* ---- what host/posix/prof.c and the C library give the Linux build ---- */
 /* shortcut: no sampling profiler on the console (prof.c reads Linux's perf events); HOS_PROFILE does nothing here */
 void hos_prof_start(void) {}

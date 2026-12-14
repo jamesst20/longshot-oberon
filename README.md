@@ -226,6 +226,10 @@ Without the file, AMD FSR 3.1 makes the frames as before. Everything that was ma
 > folder (or installed package) is only read. To change switches, put your own `longshot_env.txt` in `/data/PPSA93339`.
 > Folders are created with permissions `777`, so FTP clients can replace or delete files. Caches and saves of an older
 > folder install stay in `/data/homebrew/PPSA93339`; they aren't moved.
+>
+> **ShadowMountPlus must be running**, for an installed package too: without it the title can't reach `/data`. It then
+> shows "Start ShadowMountPlus, then start the game again" and closes. Keeping saves in `/data` means uninstalling the
+> game never deletes them.
 
 > [!CAUTION]
 > **Files that can't be deleted.** Files an older build created in the title folder, mostly in `cache/` (the shader
@@ -348,12 +352,12 @@ for the first time, and the title screen can finish loading before its backgroun
 menu should come up; if not, close the title and start it again (it can take two or three tries). Loading a save on
 these first starts can also be slower than usual. It's back to normal after that, and nothing needs to be deleted.
 
-**Shipping the shader cache (`cache-seed/`).** A package or folder can include a prepared shader cache in `cache-seed/`
-beside `eboot.bin`: `longshot_programs.bin`, `longshot_programs.idx` and `longshot_fallback_records.txt` from a
-console's `cache/` after a finished first start. It's read in place, never copied, and the hour-long shader translation
-is skipped; anything translated later goes to `/data/PPSA93339/cache/`. It's used only if this build made it (keep
-`RX_VK_MESH_NOCULL` in `longshot_env.txt` as shipped); otherwise the log says why and shaders are translated as usual.
-`RX_VK_PROGRAM_SEED=0` turns it off.
+**Shipping the cache (`cache-seed/`).** A package or folder can include a console's finished `cache/` in `cache-seed/`
+beside `eboot.bin` (without `longshot_swap.bin` and the `.lock` files). A fresh install then goes straight to the title.
+The large files (shader cache ~8 GB, pipeline notes ~1 GB, pipeline pack ~0.7 GB) are read in place; the rest (~190 MB) is
+copied to `/data/PPSA93339/cache/` at the first start. One set fits the base PS5 and the Pro. Files from another build, or
+pipelines from another driver (a firmware update), are ignored and rebuilt as usual; the log says why. Keep
+`RX_VK_MESH_NOCULL` in `longshot_env.txt` as shipped. `RX_VK_PROGRAM_SEED=0` turns it off.
 
 Coming from an earlier build or the old `PPSA99024` Hookshot folder? Move its `cache/` into `/data/PPSA93339/` and you
 keep the prepared shaders.
