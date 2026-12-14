@@ -97,7 +97,9 @@ void hos_game_layout(void) {
     if (done) return;
     done = 1;
     char game[MAX_PATH], cache[MAX_PATH], logs[MAX_PATH], prompts[MAX_PATH];
-    DWORD n = hos_game_path_a(game, MAX_PATH);
+    /* in the folder the game writes in: /data/PPSA93339 on the PS5 (nothing is moved there from the title folder), else the
+       game folder */
+    DWORD n = hos_data_path_a(game, MAX_PATH);
     if (!n || n >= MAX_PATH) return;
     while (n && game[n - 1] != '\\' && game[n - 1] != '/') n--;
     if (!n) return;

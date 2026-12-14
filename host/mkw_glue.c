@@ -287,7 +287,7 @@ void hos_crash_record_fatal(const uint64_t *guest_registers, const char *reason)
    new log. hos_game_path_a also understands the installed bin/ layout. */
 void hos_crash_record_prepare(const char *log_path) {
     char path[4096];
-    DWORD n = hos_game_path_a(path, sizeof path);
+    DWORD n = hos_data_path_a(path, sizeof path);   /* (bug-reports/ in the data folder) */
     if (!n || n >= sizeof path) return;
     while (n && path[n - 1] != '/' && path[n - 1] != '\\') --n;
     if (!n) return;

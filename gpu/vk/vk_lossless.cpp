@@ -326,11 +326,13 @@ Load load_all() {
     std::vector<std::string> places;
     if (const char* e = getenv("RX_VK_LOSSLESS_DLL"); e && *e) places.push_back(e);
 #ifdef __PROSPERO__
-    const std::string home = "/app0/";
+    // (the data folder first: an installed package can't be added to)
+    std::vector<std::string> homes{data_folder_path(), "/app0/"};
 #else
-    const std::string home = game_folder_path();
+    std::vector<std::string> homes{game_folder_path()};
 #endif
-    for (const char* name : {"lossless/Lossless.dll", "lossless/lossless.dll", "Lossless.dll"}) places.push_back(home + name);
+    for (const std::string& home : homes)
+        for (const char* name : {"lossless/Lossless.dll", "lossless/lossless.dll", "Lossless.dll"}) places.push_back(home + name);
     std::vector<uint8_t> file;
     std::string from;
     for (const std::string& p : places)
@@ -1019,7 +1021,11 @@ bool selected() {
 
 const char* problem() {
     switch ((Load)load_state.load(std::memory_order_acquire)) {
+#ifdef __PROSPERO__
+    case Load::NoFile: return "No Lossless.dll found: copy yours from Lossless Scaling into /data/PPSA93339/lossless and start again.";
+#else
     case Load::NoFile: return "No Lossless.dll found: copy yours from Lossless Scaling into the title's lossless folder and start again.";
+#endif
     case Load::BadFile: return "This Lossless.dll has not the shaders it needs (another version of Lossless Scaling).";
     case Load::NoDriver: return "Its shaders could not be made here: the log says why.";
     default: return nullptr;

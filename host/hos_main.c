@@ -551,9 +551,16 @@ static void load_longshot_env_file(void) {
     if (other && *other) {
         snprintf(path, sizeof path, "%s", other);
     } else {
-        DWORD n = hos_game_path_a(path, MAX_PATH);
+        /* the data folder's longshot_env.txt if there is one (a player's own: an installed package can't be edited), else the
+           shipped one. Elsewhere both are in the game folder */
+        DWORD n = hos_data_path_a(path, MAX_PATH);
         while (n && path[n - 1] != 92 && path[n - 1] != 47) n--;
         memcpy(path + n, "longshot_env.txt", 17);
+        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
+            n = hos_game_path_a(path, MAX_PATH);
+            while (n && path[n - 1] != 92 && path[n - 1] != 47) n--;
+            memcpy(path + n, "longshot_env.txt", 17);
+        }
     }
     FILE *f = fopen(path, "r");
     if (!f) return;
@@ -2047,7 +2054,7 @@ static int game_main(int argc, char **argv) {
         if (!err || err == INVALID_HANDLE_VALUE || GetFileType(err) == FILE_TYPE_UNKNOWN) {
 #endif
             char path[MAX_PATH + 32];
-            DWORD n = hos_game_path_a(path, MAX_PATH);
+            DWORD n = hos_data_path_a(path, MAX_PATH);
             while (n && path[n - 1] != 92 && path[n - 1] != 47) n--;
             if (n && n + 5 < MAX_PATH) {   /* (its logs/, which hos_game_layout made; else beside the game, as before) */
                 memcpy(path + n, "logs", 5);
@@ -2154,7 +2161,13 @@ static int game_main(int argc, char **argv) {
                     const char *hos_ps5_nup(void);
                     if (nup_romfs_open(hos_ps5_nup())) hos_romfs_dir = "/nup/romfs";
                 }
-                if (!hos_user_dir) hos_user_dir = beside_user;
+                /* saves in the data folder's user/ */
+                if (!hos_user_dir) {
+                    snprintf(beside_user, MAX_PATH, "%s" SEP_S "user", HOS_DATA_DIR);
+                    CreateDirectoryA(HOS_DATA_DIR, NULL);
+                    CreateDirectoryA(beside_user, NULL);
+                    hos_user_dir = beside_user;
+                }
 #elif !defined(_WIN32)
                 if (!hos_user_dir) hos_user_dir = saves_dir(beside_user);
 #else
@@ -2430,6 +2443,17 @@ int main(int argc, char **argv) {
     driver_cache_room();
     driver_cache_folder();
 #ifdef __PROSPERO__
+    {   /* RADV's shader cache in the data folder, not /app0. Its PS5 layer sets MESA_SHADER_CACHE_DIR only when unset, and this
+           runs first. Its folders are made here so they are 0777 (Mesa uses 0755). A value from longshot_env.txt is kept */
+        static const char radv_dir[] = HOS_DATA_DIR "/radv-shader-cache";
+        setenv("MESA_SHADER_CACHE_DIR", radv_dir, 0);
+        if (!strcmp(getenv("MESA_SHADER_CACHE_DIR"), radv_dir)) {
+            CreateDirectoryA(HOS_DATA_DIR, NULL);
+            CreateDirectoryA(radv_dir, NULL);
+            CreateDirectoryA(HOS_DATA_DIR "/radv-shader-cache/mesa_shader_cache_db", NULL);
+            CreateDirectoryA(HOS_DATA_DIR "/radv-shader-cache/radv_builtin_shaders", NULL);
+        }
+    }
     {   /* (PS5) What the console plays with, unless longshot_env.txt says otherwise. The game's memory, the renderer's and the
            program share 13.2 GB: the handheld profile, textures of at most 512 texels, the largest left out and every ASTC one
            kept as BC3. At 1024 texels Kokiri Forest had ~1 GB free but Hyrule Castle Town ran out on arrival (std::bad_alloc

@@ -193,7 +193,13 @@ static void close_file(File f) { if (f != NO_FILE) close(f); }
 static int remove_file(const char *path) { return unlink(path) == 0; }
 static int make_dir(const char *path) {
     struct stat st;
+#ifdef __PROSPERO__   /* (0777 so FTP can delete them; no umask on the console, so chmod) */
+    const int ok = (mkdir(path, 0777) == 0 || errno == EEXIST) && lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    if (ok) chmod(path, 0777);
+    return ok;
+#else
     return (mkdir(path, 0700) == 0 || errno == EEXIST) && lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
 }
 static int read_file(File f, void *dst, size_t size, uint64_t at) { return pread(f, dst, size, (off_t)at) == (ssize_t)size; }
 static int reset_file(File f) { return ftruncate(f, 0) == 0 && lseek(f, 0, SEEK_SET) == 0; }

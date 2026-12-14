@@ -16,6 +16,7 @@
 #undef max
 #include <cstring>
 #include <string>
+#include "../../host/data_dir.h"
 
 namespace mkwvk {
 inline DWORD game_module_path(char* buf, DWORD size) {
@@ -44,15 +45,25 @@ inline std::string game_folder_path() {
     const std::string path(exe, n < MAX_PATH ? n : 0);
     return path.substr(0, path.find_last_of("\\/") + 1);
 }
-/// <game folder>/<sub>/<name>, the folder made when it is not there (the host makes it at its start; a tool may not have)
+/// The folder the game writes in, with its separator: /data/PPSA93339/ on the PS5 (made 0777 if missing), else the game folder
+inline std::string data_folder_path() {
+#ifdef __PROSPERO__
+    static const bool made = (CreateDirectoryA(HOS_DATA_DIR, nullptr), true);
+    (void)made;
+    return std::string(HOS_DATA_DIR) + "/";
+#else
+    return game_folder_path();
+#endif
+}
+/// <data folder>/<sub>/<name>, making <sub> if missing
 inline std::string game_sub_path(const char* sub, const char* name) {
-    const std::string dir = game_folder_path() + sub;
+    const std::string dir = data_folder_path() + sub;
     if (GetFileAttributesA(dir.c_str()) == INVALID_FILE_ATTRIBUTES) CreateDirectoryA(dir.c_str(), nullptr);
     return dir + "/" + name;
 }
-/// <game folder>/cache/<name>: the shader and pipeline caches ("" for the folder itself, with its separator)
+/// <data folder>/cache/<name>: the shader and pipeline caches ("" for the folder itself, with its separator)
 inline std::string cache_path(const char* name) { return game_sub_path("cache", name); }
-/// <game folder>/logs/<name>: the logs and traces a run writes
+/// <data folder>/logs/<name>: the logs and traces a run writes
 inline std::string log_path(const char* name) { return game_sub_path("logs", name); }
 /// The player's settings, longshot_options.ini: the host's (MkwVkHost.options_path, host/options_path.c: in the user folder
 /// --user names, else beside the game), "" when it has none (no file: every row at its default). Without the host (a tool), the

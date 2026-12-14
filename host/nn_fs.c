@@ -419,7 +419,7 @@ static void fs_dump(const char *guest, const char *host) {
     if (again || dumped >= 512) { ReleaseSRWLockExclusive(&lock); return; }
     snprintf(seen[dumped++], sizeof seen[0], "%s", low);
     char dir[HOS_FS_PATH + 16], out[HOS_FS_PATH * 2];
-    DWORD k = hos_game_path_a(dir, HOS_FS_PATH);
+    DWORD k = hos_data_path_a(dir, HOS_FS_PATH);
     while (k && dir[k - 1] != '/' && dir[k - 1] != '\\') k--;
     snprintf(dir + k, sizeof dir - k, "fsdump");
     CreateDirectoryA(dir, NULL);

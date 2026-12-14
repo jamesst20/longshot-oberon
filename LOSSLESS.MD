@@ -18,8 +18,8 @@ Nothing of Lossless Scaling is included in this project. Its shaders are read at
 
 1. Get [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) on Steam and install it on a PC.
 2. Take `Lossless.dll` from its install folder (Steam → right-click the program → *Manage* → *Browse local files*).
-3. On the console, make a folder named `lossless` in the title folder and copy the file there:
-   `/data/homebrew/PPSA93339/lossless/Lossless.dll`
+3. On the console, make a folder named `lossless` in `/data/PPSA93339` and copy the file there:
+   `/data/PPSA93339/lossless/Lossless.dll`
 4. Start the title and press **Touchpad + Options**. In **Graphics**, set **Frame generation** to `2x` and
    **Frame generation by** to `Lossless Scaling`.
 

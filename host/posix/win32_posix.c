@@ -1417,7 +1417,19 @@ BOOL CreateDirectoryA(LPCSTR name, void *attr) {
     (void)attr;
     char path[PATH_MAX];
     slashes(path, sizeof path, name);
+#ifdef __PROSPERO__
+    /* on the console every folder the game makes is 0777, so FTP can replace or delete its files. No umask there, so chmod;
+       an existing folder (made 0755 by an older build or by Mesa) is opened up too */
+    if (mkdir(path, 0777) == 0) {
+        chmod(path, 0777);
+        return TRUE;
+    }
+    const int err = errno;
+    if (err == EEXIST) chmod(path, 0777);
+    errno = err;
+#else
     if (mkdir(path, 0755) == 0) return TRUE;
+#endif
     last_error = errno == EEXIST ? ERROR_ALREADY_EXISTS : errno == ENOENT ? ERROR_PATH_NOT_FOUND : error_of(errno);
     return FALSE;
 }

@@ -90,6 +90,14 @@ void hos_options_choose(int argc, char **argv) {
     }
     char game[MAX_PATH], probe[MAX_PATH];
     const size_t g = game_folder(game, sizeof game);
+#ifdef __PROSPERO__
+    /* in the data folder; the shipped one is copied in once if missing (hos_options_carry) */
+    if (!user) {
+        CreateDirectoryA(HOS_DATA_DIR, NULL);
+        put("", HOS_DATA_DIR, options_name);
+        return;
+    }
+#endif
     if (!user) {
         if (g) put(game, options_name, NULL);   /* (beside the game, as before) */
         return;

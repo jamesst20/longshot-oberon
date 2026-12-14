@@ -384,8 +384,9 @@ On the console, with its homebrew environment running and an FTP server on:
        /data/prosperoeden/roms/oot/oot.nup    PS5_Lichii's older folder
      or any path, set as HOS_PS5_NUP=<path> in longshot_env.txt.
   3. Start Longshot Oberon from the home screen (ShadowMountPlus puts it there) or your homebrew launcher.
-The first start translates every shader into the title's cache/ folder (several hours, once); the title closes when
-that is done: start it again to play. longshot_env.txt and longshot_options.ini in the folder are the settings.
+The first start translates every shader into /data/PPSA93339/cache/ (several hours, once); the title closes when
+that is done: start it again to play. The title writes everything (saves, settings, caches) to /data/PPSA93339;
+a longshot_env.txt put there overrides the shipped one.
 eboot.bin, image.bin, longshot_shaders.bin and prompts/ are made from your game: keep them to yourself.
 EOF
 # (3.0.0) the first starts after shader preparation, set apart so it is seen

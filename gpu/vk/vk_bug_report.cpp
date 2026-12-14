@@ -112,7 +112,11 @@ bool make_dir(const std::string& path, std::string* why) {
     *why = "Windows error " + std::to_string(e) + (text[0] ? ": " + trimmed(text) : std::string());
     return false;
 #else
+#ifdef __PROSPERO__   // (0777 so FTP can delete it; no umask on the console, so chmod)
+    if (mkdir(path.c_str(), 0777) == 0 || errno == EEXIST) return chmod(path.c_str(), 0777), true;
+#else
     if (mkdir(path.c_str(), 0755) == 0 || errno == EEXIST) return true;
+#endif
     *why = strerror(errno);
     return false;
 #endif

@@ -90,11 +90,22 @@ static int game_dir(char *out, size_t cap) {   /* the game folder, with its sepa
     return 1;
 }
 
-/* the game folder's cache/prompts/, made, with its separator: what this player's face and controls make goes there. 0 when it
+/* the folder the game writes in, with its separator (/data/PPSA93339/ on the PS5) */
+static int data_dir(char *out, size_t cap) {
+    char path[MAX_PATH];
+    const DWORD len = hos_data_path_a(path, MAX_PATH);
+    char *slash = len ? (strrchr(path, 92) ? strrchr(path, 92) : strrchr(path, 47)) : NULL;   /* (linux: '/') */
+    if (!slash) return 0;
+    slash[1] = 0;
+    snprintf(out, cap, "%s", path);
+    return 1;
+}
+
+/* the data folder's cache/prompts/, made, with its separator: what this player's face and controls make goes there. 0 when it
    cannot be made: then nothing is written (not into the current folder) and the game keeps its own icons */
 static int made_dir(char *out, size_t cap) {
     char game[MAX_PATH];
-    if (!game_dir(game, sizeof game)) return 0;
+    if (!data_dir(game, sizeof game)) return 0;
     if (snprintf(out, cap, "%scache", game) >= (int)cap) return 0;
     CreateDirectoryA(out, NULL);   /* (made at the start, host/game_layout.c; again here if it was deleted since) */
     if (snprintf(out, cap, "%scache/prompts", game) >= (int)cap) return 0;

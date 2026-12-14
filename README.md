@@ -211,7 +211,7 @@ ghosting and judder:
 
 1. Buy and install [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) on Steam, and take
    `Lossless.dll` from its install folder.
-2. Copy it to `/data/homebrew/PPSA93339/lossless/Lossless.dll` (make the `lossless` folder) and start the title.
+2. Copy it to `/data/PPSA93339/lossless/Lossless.dll` (make the `lossless` folder) and start the title.
 3. In the in-game menu (`Touchpad + Options`), **Graphics**: **Frame generation** `2x`, **Frame generation by**
    `Lossless Scaling`. It changes at once and is saved.
 
@@ -220,10 +220,17 @@ Without the file, AMD FSR 3.1 makes the frames as before. Everything that was ma
 
 ---
 
+> [!NOTE]
+> **Where the title writes on the console.** Everything goes to **`/data/PPSA93339`**: caches in `cache/`, saves in
+> `user/`, plus `radv-shader-cache/`, `bug-reports/`, `logs/`, `language.txt` and `longshot_options.ini`. The title
+> folder (or installed package) is only read. To change switches, put your own `longshot_env.txt` in `/data/PPSA93339`.
+> Folders are created with permissions `777`, so FTP clients can replace or delete files. Caches and saves of an older
+> folder install stay in `/data/homebrew/PPSA93339`; they aren't moved.
+
 > [!CAUTION]
-> **Files in the title folder that can't be deleted.** Some files the title creates on the console, mostly in
-> `cache/` (the shader cache, `longshot_swap.bin`), can refuse to be deleted or overwritten over FTP because of the
-> permissions they were created with. Set the folder's permissions to `777` recursively, then delete:
+> **Files that can't be deleted.** Files an older build created in the title folder, mostly in `cache/` (the shader
+> cache, `longshot_swap.bin`), can refuse to be deleted or overwritten over FTP because of the permissions they were
+> created with. Set the folder's permissions to `777` recursively, then delete:
 >
 > - **FileZilla (or a similar FTP client):** right-click the folder → *File permissions…* → numeric value `777`,
 >   tick *Recurse into subdirectories* → *Apply to all files and directories* → OK. Then delete the files.
@@ -331,7 +338,7 @@ ALSO TESTED - GAME LAUNCHES FROM EXPANSION SSD (EXT1) UNTESTED ON EXTERNAL SSD
 
 ### First start
 
-The first start translates every shader of the game into `/data/homebrew/PPSA93339/cache/` (about 6.8 GB, 1.5 hours).
+The first start translates every shader of the game into `/data/PPSA93339/cache/` (about 6.8 GB, 1.5 hours).
 The title closes itself when it's done, because the translation's memory isn't given back. Start it again to
 play. Later starts load from the cache. The cache is rebuilt only when a build changes the shader translator, and each
 build prints its stamp (`2ad58d0865030a27`, unchanged since 1.2.0: a cache prepared by 1.2.0 stays valid).
@@ -341,7 +348,8 @@ for the first time, and the title screen can finish loading before its backgroun
 menu should come up; if not, close the title and start it again (it can take two or three tries). Loading a save on
 these first starts can also be slower than usual. It's back to normal after that, and nothing needs to be deleted.
 
-Coming from the old `PPSA99024` Hookshot folder? Move its `cache/` into `PPSA93339/` and you keep the prepared shaders.
+Coming from an earlier build or the old `PPSA99024` Hookshot folder? Move its `cache/` into `/data/PPSA93339/` and you
+keep the prepared shaders.
 Then rename `hookshot_env.txt` to `longshot_env.txt`: this build reads only the new name.
 
 **Bringing saves over?** Copy them into `PPSA93339/user/save/` and make sure the title can write them. A transfer tool

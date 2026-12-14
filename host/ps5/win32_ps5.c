@@ -11,6 +11,7 @@
    hos_posix_guest_discard). Anything VirtualAlloc reserves outside the window is the platform layer's ps5_vrange. */
 #define _GNU_SOURCE
 #include <windows.h>
+#include "../data_dir.h"   /* (HOS_DATA_DIR) */
 
 #include <errno.h>
 #include <pthread.h>
@@ -1187,7 +1188,7 @@ void hos_ps5_timing_probe(void) {
    thread started through CreateThread is interrupted (SIGUSR1) every 2 ms in turn, and the chain of calls it was in is
    counted: the instruction, then up to 10 return addresses found through the frame pointers (everything here is built
    with them; a sample in a system library starts from the word at its stack pointer, as its system-call wrappers are
-   leaf functions). /app0/ps5_samples.txt gets one line per thread and chain: "<count> <thread> <eboot offset>..."
+   leaf functions). /data/PPSA93339/ps5_samples.txt gets one line per thread and chain: "<count> <thread> <eboot offset>..."
    (ps5/tools/samples.py names them). No allocation and no thread-local storage in the handler. ---- */
 #include <signal.h>
 #include <ucontext.h>
@@ -1271,7 +1272,7 @@ static void *sampler_main(void *arg) {
     }
     sample_on = 0;
     sceKernelUsleep(50000);
-    FILE *f = fopen("/app0/ps5_samples.txt", "w");
+    FILE *f = fopen(HOS_DATA_DIR "/ps5_samples.txt", "w");
     if (!f) return NULL;
     for (int i = 0; i < sample_n && i < SAMPLE_THREADS; i++) {
         SampleThread *t = &sample_threads[i];
@@ -1285,7 +1286,7 @@ static void *sampler_main(void *arg) {
         if (t->other) fprintf(f, "%u %s other\n", t->other, t->name);
     }
     fclose(f);
-    fprintf(stderr, "[ps5] samples written to /app0/ps5_samples.txt\n");
+    fprintf(stderr, "[ps5] samples written to " HOS_DATA_DIR "/ps5_samples.txt\n");
     return NULL;
 }
 void hos_ps5_sample_start(void) {
@@ -2044,7 +2045,7 @@ void hos_ps5_cold_meter_start(void) {
      while, longer each time it comes back (30 s, 60, ... 8 minutes);
    - write out: a unit untouched for HOS_PS5_SWAP_AGE (90) s, while free memory is under HOS_PS5_SWAP_WANT_MB (2560), is made
      read-only (2: a write waits in hos_ps5_cold_touch), copied with up to 127 others and written to the file in one call
-     (/app0/cache/longshot_swap.bin, 8 MB extents), then unmapped, reserved again and its direct memory given back to the
+     (/data/PPSA93339/cache/longshot_swap.bin: host/data_dir.h, 8 MB extents), then unmapped, reserved again and its direct memory given back to the
      system (else kept for the next commits). Its slot is noted (swap_slot);
    - read back: any commit of such a unit (the game's touch through commit_on_touch, a file read's or an import's
      hos_ps5_commit_now, VirtualAlloc) maps memory at a scratch address, reads the slot into it, and only then maps it at the
@@ -2771,16 +2772,16 @@ void hos_ps5_cold_store_start(void) {
         return;
     }
     swap_scratch = scratch;
-    swap_fd = open("/app0/cache/longshot_swap.bin", O_RDWR | O_CREAT | O_TRUNC, 0666);
+    swap_fd = open(HOS_DATA_DIR "/cache/longshot_swap.bin", O_RDWR | O_CREAT | O_TRUNC, 0666);
     if (swap_fd < 0) {
-        hos_ps5_klog_now("[ps5] cold store: off (/app0/cache/longshot_swap.bin not made, errno %d)", errno);
+        hos_ps5_klog_now("[ps5] cold store: off (" HOS_DATA_DIR "/cache/longshot_swap.bin not made, errno %d)", errno);
         free(swap_slot), swap_slot = NULL;
         return;
     }
     swap_on = 1;
     pthread_t t;
     if (pthread_create(&t, NULL, cold_store, NULL) == 0) pthread_detach(t);
-    hos_ps5_klog_now("[ps5] cold store: game memory untouched for %s s goes to /app0/cache/longshot_swap.bin while free memory is under "
+    hos_ps5_klog_now("[ps5] cold store: game memory untouched for %s s goes to " HOS_DATA_DIR "/cache/longshot_swap.bin while free memory is under "
                      "%llu MiB (at most %llu MiB; HOS_PS5_SWAP=0: off)",
                      getenv("HOS_PS5_SWAP_AGE") ? getenv("HOS_PS5_SWAP_AGE") : "180",
                      (unsigned long long)(env_mb("HOS_PS5_SWAP_WANT_MB", 1024) >> 20), (unsigned long long)(max >> 20));

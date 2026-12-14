@@ -80,7 +80,7 @@ The first start translates every shader (about 1.5 hours, once) and closes itsel
 start or two after that can show a black title screen: press a button, or close the title and start it again.
 
 **Optional, recommended (4.0.0): Lossless Scaling frame generation.** Copy your own `Lossless.dll` (from Lossless Scaling on
-Steam) to `/data/homebrew/PPSA93339/lossless/Lossless.dll`, then choose it in the in-game menu (`Touchpad + Options`):
+Steam) to `/data/PPSA93339/lossless/Lossless.dll`, then choose it in the in-game menu (`Touchpad + Options`):
 Graphics, **Frame generation by**. See [LOSSLESS.MD](LOSSLESS.MD). The build does not need it.
 
 ## Updating from an earlier release

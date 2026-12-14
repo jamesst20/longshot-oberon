@@ -80,6 +80,21 @@ static inline DWORD hos_game_path_a(char *buf, DWORD size) {
 }
 #endif
 
+/* Like hos_game_path_a, but in the folder the game writes in: "/data/PPSA93339/eboot.bin" on the PS5 (folder made 0777 if
+   missing), else hos_game_path_a. Callers strip the name and add their own. Shipped files keep using hos_game_path_a */
+#include <stdio.h>
+#include "data_dir.h"
+static inline DWORD hos_data_path_a(char *buf, DWORD size) {
+#ifdef __PROSPERO__
+    static int made;
+    if (!made) made = 1, CreateDirectoryA(HOS_DATA_DIR, NULL);
+    const int n = snprintf(buf, size, "%s/eboot.bin", HOS_DATA_DIR);
+    return n < 0 ? 0 : (DWORD)n < size ? (DWORD)n : size;
+#else
+    return hos_game_path_a(buf, size);
+#endif
+}
+
 /* (longshot) The window's title: the game's own name, "T2NhcmluYSBvZiBUaW1lIE5TMg== (Longshot)", the first line of
    longshot_title.txt in the game folder (UTF-8), which the builder writes from the game's .nup (nx2/game_title.py); fallback
    when the folder has none (a build from an unpacked dump, a development build). Read once */

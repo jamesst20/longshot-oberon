@@ -36,7 +36,7 @@ static const char *desired_language(void) {
     } else {
         char path[300] = "language.txt";
 #if !defined(__EMSCRIPTEN__)   /* (linux too: host/posix) */
-        DWORD n = hos_game_path_a(path, 260);
+        DWORD n = hos_data_path_a(path, 260);   /* (in the data folder; written if missing) */
         while (n > 0 && path[n - 1] != 92 && path[n - 1] != 47) n--;
         snprintf(path + n, sizeof path - n, "language.txt");
 #endif
